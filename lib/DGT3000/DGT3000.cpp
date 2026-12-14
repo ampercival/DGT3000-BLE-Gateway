@@ -17,6 +17,7 @@
 
 #include <Arduino.h>
 #include "DGT3000.h"
+#include "driver/gpio.h"
 
 // Static instance for handling I2C slave callbacks.
 DGT3000* DGT3000::_instance = nullptr;
@@ -74,8 +75,10 @@ DGT3000::DGT3000() {
     _i2cSlave = nullptr;
     
     _receivedAckCmd = 0x00;
+    _receivedAckStatus = 0x00;
     _newAckReceived = false;
     _newPingResponseReceived = false;
+    _lastRxMillis = 0;
     _newTimeAvailable = false;
     
     resetRxData();
@@ -122,6 +125,10 @@ bool DGT3000::begin(int masterSDA, int masterSCL, int slaveSDA, int slaveSCL) {
     
     // Initialize I2C Slave (for receiving data)
     _i2cSlave = new TwoWire(1);
+    // The new slave instance is not running yet: forget the cached listen address,
+    // otherwise setSlaveListenAddress() below returns early and the slave is never
+    // started (the clock's hello/time/button messages would then be NACKed).
+    _currentListenAddress = 0xFF;
     
     _initialized = true;
     _lastError = DGT_SUCCESS;
@@ -155,11 +162,14 @@ void DGT3000::end() {
     _initialized = false;
     _connected = false;
     _configured = false;
+    _currentListenAddress = 0xFF;
     
     DGT_LOG_INFO("DGT3000: Ended.");
 }
 
 bool DGT3000::isConfigured() { return _configured; }
+bool DGT3000::isInitialized() { return _initialized; }
+uint32_t DGT3000::msSinceLastMessage() { return millis() - _lastRxMillis; }
 bool DGT3000::isConnected() { return _connected; }
 int DGT3000::getLastError() { return _lastError; }
 
@@ -307,7 +317,7 @@ void DGT3000::printBufferStatus() {
 }
 #endif // DGT_DEBUG
 
-bool DGT3000::configure() {
+bool DGT3000::configure(bool resetTime) {
     if (!_initialized) {
         DGT_LOG_INFO("DGT3000: CONFIGURE - Not initialized, aborting.");
         _lastError = DGT_ERROR_NOT_CONFIGURED;
@@ -322,49 +332,255 @@ bool DGT3000::configure() {
     _configured = false;
     _connected = false;
 
-    // Step 1: Send a "Change State" command without expecting an ACK.
-    // This can wake the clock up. If it fails, the clock is likely off.
-    if (!changeState_no_ack()) {
-        delay(100);
-        // Try to wake the clock with a ping and repeat.
-        if (!sendPing() || !changeState_no_ack()) {
-            _lastError = DGT_ERROR_CLOCK_OFF;
-            _recoveryInProgress = false;
-            return false;
+    auto fail = [this](int error, const char* why) {
+        DGT_LOG_INFO_F("DGT3000: CONFIGURE failed: %s", why);
+        setSlaveListenAddress(DGT3000_ESP_ADDR_00);
+        _lastError = error;
+        _recoveryInProgress = false;
+        return false;
+    };
+
+    // Same strategy as the original DGTPi driver (dgtpicom_configure):
+    // ask for mode 25 and look at the answer to decide what to do next.
+    //  - positive ACK      -> done
+    //  - negative/no ACK   -> clock is on but not under central control: send Set CC, retry
+    //  - address NACK      -> clock is off: send the wake-up ping, retry
+    //  - bus stuck low     -> plug half inserted / peripheral wedged: recover the bus, retry
+    //  - other send error  -> collision with the clock's own traffic: retry
+    int wakes = 0, setCCs = 0, busResets = 0, collisions = 0;
+    bool done = false;
+    while (!done) {
+        DGTTxResult r = mode25();
+        switch (r) {
+            case DGT_TX_OK:
+                done = true;
+                break;
+
+            case DGT_TX_NEGATIVE_ACK:
+            case DGT_TX_NO_ACK: {
+                if (++setCCs > DGT3000_CONFIG_MAX_SETCC) {
+                    return fail(DGT_ERROR_NO_ACK, "clock did not accept central control (are the timers running?)");
+                }
+                delay(10);
+                DGTTxResult cc = setCentralControlChecked();
+                if (cc == DGT_TX_NEGATIVE_ACK) {
+                    DGT_LOG_INFO("DGT3000: Set Central Control refused, clock running.");
+                }
+                delay(DGT3000_COMMAND_DELAY_MS);
+                break;
+            }
+
+            case DGT_TX_SILENT:
+                if (++wakes > DGT3000_CONFIG_MAX_WAKES) {
+                    return fail(DGT_ERROR_CLOCK_OFF, "no answer to wake-up (clock unplugged?)");
+                }
+                if (wake() == DGT_TX_OK) {
+                    delay(DGT3000_COMMAND_DELAY_MS);
+                }
+                break;
+
+            case DGT_TX_BUS_BUSY:
+                if (++busResets > DGT3000_CONFIG_MAX_BUS_RESETS) {
+                    return fail(DGT_ERROR_TIMEOUT, "I2C lines stuck low (check the jack is fully inserted)");
+                }
+                recoverBus();
+                break;
+
+            case DGT_TX_COLLISION:
+            default:
+                if (++collisions > DGT3000_CONFIG_MAX_COLLISIONS) {
+                    return fail(DGT_ERROR_I2C_COMM, "too many I2C send errors");
+                }
+                delay(5);
+                break;
         }
     }
-    delay(DGT3000_COMMAND_DELAY_MS);
+    delay(5);
 
-    // Step 2: Take central control of the clock.
-    if (!setCentralControl()) {
-        _lastError = DGT_ERROR_I2C_COMM;
-        _recoveryInProgress = false;
-        return false;
-    }
-    delay(DGT3000_COMMAND_DELAY_MS);
-
-    // Step 3: Send another "Change State" command, this time expecting an ACK.
-    if (!changeState()) {
-        _lastError = DGT_ERROR_I2C_COMM;
-        _recoveryInProgress = false;
-        return false;
-    }
-    delay(DGT3000_COMMAND_DELAY_MS);
-
-    // Step 4: Initialize the clock time to 00:00:00.
-    if (!setAndRun(DGT_MODE_STOP, 0, 0, 0, DGT_MODE_STOP, 0, 0, 0)) {
-        _lastError = DGT_ERROR_I2C_COMM;
-        _recoveryInProgress = false;
-        return false;
+    // Initialize the clock time to 00:00:00 on a fresh connection. On a reconnect
+    // (resetTime == false) the clock keeps whatever it was showing.
+    if (resetTime) {
+        if (!setAndRun(DGT_MODE_STOP, 0, 0, 0, DGT_MODE_STOP, 0, 0, 0)) {
+            return fail(DGT_ERROR_I2C_COMM, "initial Set And Run failed");
+        }
     }
 
     // Configuration successful.
     _configured = true;
     _connected = true;
+    _lastRxMillis = millis();
     _lastError = DGT_SUCCESS;
     _recoveryInProgress = false;
     DGT_LOG_INFO("DGT3000: Configuration successful.");
     return true;
+}
+
+DGTTxResult DGT3000::mode25() {
+    uint8_t cmd[] = {0x20, 0x06, DGT_CMD_CHANGE_STATE, 0x39, 0xb9};
+    DGT_LOG_DEBUG("-> Change State (mode 25)");
+    DGTTxResult r = transmit(cmd, sizeof(cmd), DGT3000_ESP_ADDR_10, DGT_CMD_CHANGE_STATE, true);
+    if (r != DGT_TX_OK) return r;
+    if (_receivedAckStatus == DGT3000_ACK_POSITIVE) return DGT_TX_OK;
+    DGT_LOG_DEBUG_F("   negative ACK 0x%02X (not in central control)", _receivedAckStatus);
+    return DGT_TX_NEGATIVE_ACK;
+}
+
+DGTTxResult DGT3000::setCentralControlChecked() {
+    uint8_t cmd[] = {0x20, 0x05, DGT_CMD_SET_CC, 0x48};
+    DGT_LOG_DEBUG("-> Set Central Control");
+    DGTTxResult r = transmit(cmd, sizeof(cmd), DGT3000_ESP_ADDR_10, DGT_CMD_SET_CC, true);
+    if (r != DGT_TX_OK) return r;
+    return (_receivedAckStatus & DGT3000_ACK_POSITIVE) ? DGT_TX_OK : DGT_TX_NEGATIVE_ACK;
+}
+
+DGTTxResult DGT3000::wake() {
+    uint8_t pingCmd[] = {0x20, 0x05, DGT_CMD_PING, 0x46};
+    DGT_LOG_DEBUG("-> Ping (wake-up)");
+    // The wake message is never ACKed at I2C level; the clock answers with a hello on 0x00.
+    DGTTxResult r = transmit(pingCmd, sizeof(pingCmd), DGT3000_ESP_ADDR_00, 0, false, DGT3000_I2C_WAKEUP_ADDR);
+    if (r == DGT_TX_BUS_BUSY) return r;
+
+    uint32_t startTime = millis();
+    while (!isTimeout(startTime, DGT3000_HELLO_TIMEOUT_MS)) {
+        if (_newPingResponseReceived) {
+            _newPingResponseReceived = false;
+            DGT_LOG_INFO("DGT3000: Hello received after wake-up.");
+            return DGT_TX_OK;
+        }
+        delay(2);
+    }
+    DGT_LOG_INFO("DGT3000: No hello after wake-up.");
+    return DGT_TX_NO_ACK;
+}
+
+bool DGT3000::linesHigh() {
+    return gpio_get_level((gpio_num_t)_masterSDA) && gpio_get_level((gpio_num_t)_masterSCL);
+}
+
+bool DGT3000::waitForBusFree() {
+    // The clock is a bus master too. Like the DGTPi driver, wait until both lines
+    // have been idle for a while before starting a transmission, so we don't
+    // collide with its time/button messages.
+    uint32_t start = micros();
+    uint32_t quietStart = start;
+    while (true) {
+        uint32_t now = micros();
+        if (!linesHigh()) {
+            quietStart = now;
+        } else if (now - quietStart >= DGT3000_BUS_QUIET_US) {
+            return true;
+        }
+        if (now - start >= DGT3000_BUS_FREE_TIMEOUT_US) {
+            DGT_LOG_INFO_F("DGT3000: Bus not free (SDA=%d SCL=%d).",
+                           gpio_get_level((gpio_num_t)_masterSDA), gpio_get_level((gpio_num_t)_masterSCL));
+            return false;
+        }
+    }
+}
+
+bool DGT3000::recoverBus() {
+    if (!_initialized) return false;
+    DGT_LOG_INFO("DGT3000: Recovering I2C bus...");
+
+    if (_i2cSlave) _i2cSlave->end();
+    _currentListenAddress = 0xFF;
+    if (_i2cMaster) _i2cMaster->end();
+
+    // The slave pins are wired to the same lines: keep them passive.
+    pinMode(_slaveSDA, INPUT_PULLUP);
+    pinMode(_slaveSCL, INPUT_PULLUP);
+    pinMode(_masterSDA, INPUT_PULLUP);
+    pinMode(_masterSCL, OUTPUT_OPEN_DRAIN);
+    digitalWrite(_masterSCL, HIGH);
+    delayMicroseconds(10);
+
+    // Clock out whatever a slave is still trying to send (up to 9 bits).
+    for (int i = 0; i < 9 && digitalRead(_masterSDA) == LOW; i++) {
+        digitalWrite(_masterSCL, LOW);
+        delayMicroseconds(5);
+        digitalWrite(_masterSCL, HIGH);
+        delayMicroseconds(5);
+    }
+    // Generate a STOP condition.
+    pinMode(_masterSDA, OUTPUT_OPEN_DRAIN);
+    digitalWrite(_masterSDA, LOW);
+    delayMicroseconds(5);
+    digitalWrite(_masterSCL, HIGH);
+    delayMicroseconds(5);
+    digitalWrite(_masterSDA, HIGH);
+    delayMicroseconds(5);
+
+    pinMode(_masterSDA, INPUT_PULLUP);
+    pinMode(_masterSCL, INPUT_PULLUP);
+    delayMicroseconds(10);
+    bool freed = digitalRead(_masterSDA) == HIGH && digitalRead(_masterSCL) == HIGH;
+
+    if (_i2cMaster && !_i2cMaster->begin(_masterSDA, _masterSCL, DGT3000_I2C_FREQUENCY)) {
+        DGT_LOG_INFO("DGT3000: Failed to restart I2C master after recovery.");
+    }
+    setSlaveListenAddress(DGT3000_ESP_ADDR_00);
+
+    DGT_LOG_INFO_F("DGT3000: Bus recovery %s.", freed ? "succeeded" : "failed (lines still low)");
+    return freed;
+}
+
+bool DGT3000::probe() {
+    if (!_initialized || !_i2cMaster) return false;
+    if (!waitForBusFree()) return false;
+    _i2cMaster->beginTransmission(DGT3000_I2C_ADDRESS);
+    return _i2cMaster->endTransmission() == 0;
+}
+
+DGTTxResult DGT3000::transmit(const uint8_t* cmd, int length, uint8_t ackListenAddress,
+                              uint8_t expectedAckCmd, bool waitAck, uint8_t targetAddress) {
+    // Switch the slave first: on the ESP32 this restarts the driver and takes a
+    // few ms, so do it before waiting for a quiet bus rather than after.
+    setSlaveListenAddress(ackListenAddress);
+
+    if (!waitForBusFree()) {
+        setSlaveListenAddress(DGT3000_ESP_ADDR_00);
+        _lastError = DGT_ERROR_TIMEOUT;
+        return DGT_TX_BUS_BUSY;
+    }
+
+    // Clear reply flags *before* sending so a fast reply can't be wiped out.
+    _newAckReceived = false;
+    _receivedAckCmd = 0x00;
+    _receivedAckStatus = 0x00;
+    _newPingResponseReceived = false;
+
+    _i2cMaster->beginTransmission(targetAddress);
+    _i2cMaster->write(cmd, length);
+    uint8_t result = _i2cMaster->endTransmission();
+
+    if (result != 0) {
+        DGT_LOG_DEBUG_F("       Send error: endTransmission=%d", result);
+        if (ackListenAddress != DGT3000_ESP_ADDR_00) setSlaveListenAddress(DGT3000_ESP_ADDR_00);
+        if (result == 2) {           // address NACK: nobody home
+            _lastError = DGT_ERROR_CLOCK_OFF;
+            return DGT_TX_SILENT;
+        }
+        if (result == 5) {           // bus timeout
+            _lastError = DGT_ERROR_TIMEOUT;
+            return DGT_TX_BUS_BUSY;
+        }
+        _lastError = DGT_ERROR_I2C_COMM;
+        return DGT_TX_COLLISION;
+    }
+
+    if (!waitAck) {
+        _lastError = DGT_SUCCESS;
+        return DGT_TX_OK;
+    }
+
+    bool acked = waitForAck(expectedAckCmd);
+    if (ackListenAddress != DGT3000_ESP_ADDR_00) setSlaveListenAddress(DGT3000_ESP_ADDR_00);
+    if (acked) {
+        _lastError = DGT_SUCCESS;
+        return DGT_TX_OK;
+    }
+    _lastError = DGT_ERROR_NO_ACK;
+    return DGT_TX_NO_ACK;
 }
 
 bool DGT3000::changeState_no_ack() {
@@ -390,25 +606,7 @@ bool DGT3000::sendPing() {
         _lastError = DGT_ERROR_NOT_CONFIGURED;
         return false;
     }
-    uint8_t pingCmd[] = {0x20, 0x05, DGT_CMD_PING, 0x46}; // Ping command
-
-    // Send the ping command without retry logic. It's normal for this to fail
-    // if the clock is off, so we just send and listen for a response.
-    sendDGTCommand("Ping (Wakeup)", pingCmd, sizeof(pingCmd), DGT3000_ESP_ADDR_00, 0, 0, DGT3000_I2C_WAKEUP_ADDR, false);
-
-    // Wait for the specific ping response message.
-    _newPingResponseReceived = false;
-    uint32_t startTime = millis();
-    while (!isTimeout(startTime, DGT3000_ACK_TIMEOUT_MS * 2)) { // Use a longer timeout for wakeup
-        if (_newPingResponseReceived) {
-            DGT_LOG_INFO("DGT3000: Ping response received.");
-            _newPingResponseReceived = false; // Consume the response
-            return true;
-        }
-        delay(5);
-    }
-
-    DGT_LOG_INFO("DGT3000: Timeout waiting for Ping response.");
+    if (wake() == DGT_TX_OK) return true;
     _lastError = DGT_ERROR_TIMEOUT;
     return false;
 }
@@ -662,44 +860,30 @@ bool DGT3000::sendDGTCommand(const char* name, uint8_t* cmd, int length,
     }
 
     int maxAttempts = withRetry ? 3 : 1;
+    bool busRecovered = false;
 
     for (int attempt = 1; attempt <= maxAttempts; attempt++) {
         DGT_LOG_DEBUG_F("-> 10 ");
         printHex(cmd, length);
         DGT_LOG_DEBUG_LN_F("= %s", name);
 
-        setSlaveListenAddress(ackListenAddress);
-        _newAckReceived = false;
-        _receivedAckCmd = 0x00;
+        DGTTxResult r = transmit(cmd, length, ackListenAddress, expectedAckCmd, numAcks > 0, targetAddress);
 
-        _i2cMaster->beginTransmission(targetAddress);
-        _i2cMaster->write(cmd, length);
-        uint8_t result = _i2cMaster->endTransmission();
-
-        if (result != 0) {
-            DGT_LOG_DEBUG("       Send error: I2C transmission failed.");
-            _lastError = DGT_ERROR_I2C_COMM;
-            if (withRetry) {
-                delay(DGT3000_RETRY_DELAY_MS);
-                continue;
-            } else {
-                // For non-retry sends (like wakeup ping), failure is not a critical error.
-                return true; 
-            }
-        }
-
-        if (numAcks == 0) {
+        if (r == DGT_TX_OK) {
             _lastError = DGT_SUCCESS;
             return true;
         }
-
-        if (waitForAck(expectedAckCmd)) {
-            setSlaveListenAddress(DGT3000_ESP_ADDR_00); // Revert to default listen address
-            _lastError = DGT_SUCCESS;
+        if (!withRetry && r != DGT_TX_NO_ACK) {
+            // For non-retry sends (like wakeup ping / power off), a send failure is not critical.
             return true;
-        } else if (attempt < maxAttempts) {
-            DGT_LOG_DEBUG("       Send error: ACK not received, retrying...");
-            _lastError = DGT_ERROR_NO_ACK;
+        }
+        if (r == DGT_TX_BUS_BUSY && !busRecovered) {
+            busRecovered = true;
+            recoverBus();
+        }
+        if (attempt < maxAttempts) {
+            DGT_LOG_DEBUG_F("       Send error (%d), retrying...", (int)r);
+            delay(DGT3000_RETRY_DELAY_MS);
         }
     }
 
@@ -719,8 +903,11 @@ void DGT3000::setSlaveListenAddress(uint8_t address) {
         return; // Already listening on this address
     }
     
+    bool wasListening = (_currentListenAddress != 0xFF);
     _i2cSlave->end();
-    delay(DGT3000_ADDRESS_SWITCH_DELAY_MS);
+    if (wasListening) {
+        delay(DGT3000_ADDRESS_SWITCH_DELAY_MS);
+    }
     
     if (!_i2cSlave->begin(address, _slaveSDA, _slaveSCL, DGT3000_I2C_FREQUENCY)) {
         DGT_LOG_INFO_F("DGT3000: Failed to set slave listen address 0x%02X", address);
@@ -758,6 +945,7 @@ void DGT3000::onSlaveReceive(int bytesReceived) {
 
     // A valid message from the clock should be at least 3 bytes and addressed to the ESP.
     if (idx >= 3 && rxBuffer[0] == DGT3000_ESP_ADDR_10) {
+        _lastRxMillis = millis();
         const uint8_t message_type = rxBuffer[2];
         
         switch (message_type) {
@@ -796,6 +984,7 @@ void DGT3000::processAckMessage(uint8_t* buffer, uint8_t length) {
     }
     
     const uint8_t cmd_code = buffer[3];
+    _receivedAckStatus = buffer[4];
     _receivedAckCmd = cmd_code;
     _newAckReceived = true;
     
@@ -905,9 +1094,8 @@ bool DGT3000::waitForAck(uint8_t expectedCmd, uint32_t timeout_ms) {
         return false;
     }
     
-    _newAckReceived = false;
-    _receivedAckCmd = 0x00;
-    
+    // Flags are cleared by transmit() before sending: clearing them here would
+    // throw away an ACK that arrived between the end of the send and this call.
     uint32_t startTime = millis();
     while (!isTimeout(startTime, timeout_ms)) {
         if (_newAckReceived && _receivedAckCmd == expectedCmd) {

@@ -47,6 +47,24 @@
 #define DGT3000_RETRY_DELAY_MS          100 ///< Delay between command retries.
 #define DGT3000_ADDRESS_SWITCH_DELAY_MS 10  ///< Delay for I2C slave address switching.
 #define DGT3000_COMMAND_DELAY_MS        25   ///< Delay between sending configuration commands.
+#define DGT3000_HELLO_TIMEOUT_MS        100 ///< Timeout for the clock's hello after a wake-up ping.
+#define DGT3000_BUS_FREE_TIMEOUT_US     10000 ///< Max time to wait for the shared bus to go idle before sending.
+#define DGT3000_BUS_QUIET_US            100 ///< Both lines must stay high this long before we treat the bus as free.
+#define DGT3000_CONFIG_MAX_WAKES        3   ///< Wake-up pings allowed during one configure() call.
+#define DGT3000_CONFIG_MAX_SETCC        3   ///< Set Central Control attempts allowed during one configure() call.
+#define DGT3000_CONFIG_MAX_BUS_RESETS   1   ///< Bus recoveries allowed during one configure() call.
+#define DGT3000_CONFIG_MAX_COLLISIONS   5   ///< Collided/garbled sends tolerated during one configure() call.
+#define DGT3000_ACK_POSITIVE            0x08 ///< Status byte of a positive ACK.
+
+// Detailed result of a single low-level transmission (see transmit()).
+enum DGTTxResult {
+    DGT_TX_OK = 0,           ///< Sent and (if requested) a positive ACK was received.
+    DGT_TX_SILENT,           ///< Address not acknowledged: nothing on the bus (clock off or unplugged).
+    DGT_TX_COLLISION,        ///< Transmission failed for another reason (arbitration lost, data NACK...).
+    DGT_TX_BUS_BUSY,         ///< Lines never went idle: plug half inserted or bus stuck low.
+    DGT_TX_NO_ACK,           ///< Sent, but no ACK message came back in time.
+    DGT_TX_NEGATIVE_ACK      ///< Sent and ACKed, but the clock refused the command.
+};
 
 // Error codes
 enum DGTError {
@@ -167,7 +185,30 @@ public:
      * This includes waking the clock, taking central control, and setting an initial state.
      * @return true if configuration is successful, false otherwise.
      */
-    bool configure();
+    bool configure(bool resetTime = true);
+
+    /**
+     * @brief Checks that something answers on the clock's I2C address (address-only write).
+     * Used to notice the jack being unplugged or the clock being switched off.
+     * @return true if the clock acknowledged its address.
+     */
+    bool probe();
+
+    /**
+     * @brief Milliseconds since the last valid message was received from the clock.
+     */
+    uint32_t msSinceLastMessage();
+
+    /**
+     * @brief Frees a stuck bus (9 SCL pulses + STOP) and restarts both I2C peripherals.
+     * @return true if both lines are high afterwards.
+     */
+    bool recoverBus();
+
+    /**
+     * @brief Whether begin() has completed successfully.
+     */
+    bool isInitialized();
 
     /**
      * @brief Sends a "Change State" command to the clock, expecting an ACK.
@@ -399,7 +440,9 @@ private:
     // ACK tracking
     volatile uint8_t _receivedAckCmd;
     volatile bool _newAckReceived;
+    volatile uint8_t _receivedAckStatus;
     volatile bool _newPingResponseReceived;
+    volatile uint32_t _lastRxMillis;
 
     // Data event tracking
     volatile bool _newTimeAvailable;
@@ -425,6 +468,15 @@ private:
     void processTimeMessage(uint8_t* buffer, uint8_t length);
     void processButtonMessage(uint8_t* buffer, uint8_t length);
     bool waitForAck(uint8_t expectedCmd, uint32_t timeout_ms = DGT3000_ACK_TIMEOUT_MS);
+
+    // Low-level transmission with bus arbitration and detailed result.
+    DGTTxResult transmit(const uint8_t* cmd, int length, uint8_t ackListenAddress,
+                         uint8_t expectedAckCmd, bool waitAck, uint8_t targetAddress = DGT3000_I2C_ADDRESS);
+    bool waitForBusFree();
+    bool linesHigh();
+    DGTTxResult mode25();
+    DGTTxResult setCentralControlChecked();
+    DGTTxResult wake();
 
     // Internal helper methods
     void resetRxData();

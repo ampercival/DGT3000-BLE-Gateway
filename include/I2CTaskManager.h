@@ -198,6 +198,9 @@ private:
     // Synchronization
     SemaphoreHandle_t _stateMutex; ///< Mutex for thread-safe state access.
     bool _initializingDGT; ///< Flag to prevent concurrent initialization attempts.
+    bool _dgtEverConfigured; ///< True once the clock has been configured at least once since boot.
+    uint32_t _lastProbeTime; ///< Timestamp of the last liveness probe.
+    uint8_t _probeFailures; ///< Consecutive failed liveness probes.
     int _lastDGTUpdateResult; ///< Stores the result of the last DGT3000 operation.
 
     // Reusable JSON documents to reduce stack allocation
@@ -212,6 +215,7 @@ private:
     void processCommand();
     void handleEvents();
     void monitorConnection();
+    void checkClockLiveness();
     
     // Command Processing
     bool executeCommand(const char* id, const char* commandName, const JsonObjectConst& params);
