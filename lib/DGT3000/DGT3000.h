@@ -24,6 +24,15 @@
 #include <Wire.h>
 #include <atomic>
 
+// Route the driver's log_i/log_d through the gateway logger. The logger only
+// redefines log_x in files that include logging.hpp; without this the driver's
+// messages went to the ESP-IDF logger, which is compiled out, and were lost.
+#if defined(__has_include)
+#  if __has_include(<logging.hpp>)
+#    include <logging.hpp>
+#  endif
+#endif
+
 // DGT3000 I2C Configuration
 #define DGT3000_I2C_ADDRESS     0x08    ///< Main I2C address of the DGT3000 clock.
 #define DGT3000_I2C_WAKEUP_ADDR 0x28    ///< I2C address used to wake up the clock.

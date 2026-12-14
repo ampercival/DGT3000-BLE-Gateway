@@ -330,6 +330,19 @@ void DGT3000::printBufferStatus() {
 }
 #endif // DGT_DEBUG
 
+static const char* txResultName(DGTTxResult r) {
+    switch (r) {
+        case DGT_TX_OK:           return "OK";
+        case DGT_TX_SILENT:       return "SILENT (address NACK)";
+        case DGT_TX_COLLISION:    return "COLLISION";
+        case DGT_TX_BUS_BUSY:     return "BUS_BUSY";
+        case DGT_TX_NO_ACK:       return "NO_ACK";
+        case DGT_TX_NEGATIVE_ACK: return "NEGATIVE_ACK";
+        case DGT_TX_HW_ERROR:     return "HW_ERROR";
+    }
+    return "?";
+}
+
 bool DGT3000::configure(bool resetTime) {
     if (!_initialized) {
         DGT_LOG_INFO("DGT3000: CONFIGURE - Not initialized, aborting.");
@@ -360,10 +373,13 @@ bool DGT3000::configure(bool resetTime) {
     //  - address NACK      -> clock is off: send the wake-up ping, retry
     //  - bus stuck low     -> plug half inserted / peripheral wedged: recover the bus, retry
     //  - other send error  -> collision with the clock's own traffic: retry
+    DGT_LOG_INFO_F("DGT3000: configure: start (SDA=%d SCL=%d)",
+                   gpio_get_level((gpio_num_t)_masterSDA), gpio_get_level((gpio_num_t)_masterSCL));
     int wakes = 0, setCCs = 0, busResets = 0, collisions = 0;
     bool done = false;
     while (!done) {
         DGTTxResult r = mode25();
+        DGT_LOG_INFO_F("DGT3000: configure: mode25 -> %s (ack 0x%02X)", txResultName(r), _lastAckStatus);
         switch (r) {
             case DGT_TX_OK:
                 done = true;
@@ -376,6 +392,7 @@ bool DGT3000::configure(bool resetTime) {
                 }
                 delay(10);
                 DGTTxResult cc = setCentralControlChecked();
+                DGT_LOG_INFO_F("DGT3000: configure: set CC -> %s (ack 0x%02X)", txResultName(cc), _lastAckStatus);
                 if (cc == DGT_TX_HW_ERROR) {
                     return fail(DGT_ERROR_I2C_INIT, "I2C peripheral failed during Set Central Control");
                 }
@@ -391,6 +408,7 @@ bool DGT3000::configure(bool resetTime) {
                     return fail(DGT_ERROR_CLOCK_OFF, "no answer to wake-up (clock unplugged?)");
                 }
                 DGTTxResult w = wake();
+                DGT_LOG_INFO_F("DGT3000: configure: wake -> %s", txResultName(w));
                 if (w == DGT_TX_HW_ERROR) {
                     return fail(DGT_ERROR_I2C_INIT, "I2C peripheral failed during wake-up");
                 }
@@ -588,7 +606,7 @@ DGTTxResult DGT3000::transmit(const uint8_t* cmd, int length, uint8_t ackListenA
     uint8_t result = _i2cMaster->endTransmission();
 
     if (result != 0) {
-        DGT_LOG_DEBUG_F("       Send error: endTransmission=%d", result);
+        DGT_LOG_INFO_F("DGT3000: send to 0x%02X failed: endTransmission=%d", targetAddress, result);
         if (!setSlaveListenAddress(DGT3000_ESP_ADDR_00)) return DGT_TX_HW_ERROR;
         if (result == 2) {           // address NACK: nobody home
             _lastError = DGT_ERROR_CLOCK_OFF;
