@@ -18,6 +18,7 @@
 #include <Arduino.h>
 #include "DGT3000.h"
 #include "driver/gpio.h"
+#include "driver/periph_ctrl.h"
 
 // Static instance for handling I2C slave callbacks.
 DGT3000* DGT3000::_instance = nullptr;
@@ -126,6 +127,10 @@ bool DGT3000::begin(int masterSDA, int masterSCL, int slaveSDA, int slaveSCL) {
         _i2cSlave = nullptr;
     }
     
+    // Start both peripherals from a clean hardware state (see setSlaveListenAddress).
+    periph_module_reset(PERIPH_I2C0_MODULE);
+    periph_module_reset(PERIPH_I2C1_MODULE);
+
     // Initialize I2C Master (for sending commands)
     _i2cMaster = new TwoWire(0);
     if (!_i2cMaster->begin(_masterSDA, _masterSCL, DGT3000_I2C_FREQUENCY)) {
@@ -597,6 +602,7 @@ bool DGT3000::recoverBus() {
 
     // Free lines are not enough: both peripherals must come back too, otherwise
     // force a full begin() on the next attempt.
+    periph_module_reset(PERIPH_I2C0_MODULE);
     if (!_i2cMaster || !_i2cMaster->begin(_masterSDA, _masterSCL, DGT3000_I2C_FREQUENCY)) {
         markHardwareFailed("master restart after bus recovery");
         return false;
@@ -1013,6 +1019,11 @@ bool DGT3000::setSlaveListenAddress(uint8_t address) {
     
     bool wasListening = (_currentListenAddress != 0xFF);
     _i2cSlave->end();
+    // The Arduino slave driver only *enables* the peripheral on begin(), it never
+    // resets it. A glitch on the lines (jack going in) can leave the I2C1 state
+    // machine believing the bus is busy: it then ignores every message and
+    // begin() fails with "Bus busy". Reset the hardware block on every restart.
+    periph_module_reset(PERIPH_I2C1_MODULE);
     if (wasListening) {
         delay(DGT3000_ADDRESS_SWITCH_DELAY_MS);
     }
