@@ -85,6 +85,19 @@ DGT3000::DGT3000() {
     _instance = this;
 }
 
+static const char* txResultName(DGTTxResult r) {
+    switch (r) {
+        case DGT_TX_OK:           return "OK";
+        case DGT_TX_SILENT:       return "SILENT (address NACK)";
+        case DGT_TX_COLLISION:    return "COLLISION";
+        case DGT_TX_BUS_BUSY:     return "BUS_BUSY";
+        case DGT_TX_NO_ACK:       return "NO_ACK";
+        case DGT_TX_NEGATIVE_ACK: return "NEGATIVE_ACK";
+        case DGT_TX_HW_ERROR:     return "HW_ERROR";
+    }
+    return "?";
+}
+
 bool DGT3000::begin(int masterSDA, int masterSCL, int slaveSDA, int slaveSCL) {
     // Validate GPIO pins for ESP32
     if (masterSDA < 0 || masterSDA > 48 || masterSCL < 0 || masterSCL > 48 ||
@@ -330,18 +343,6 @@ void DGT3000::printBufferStatus() {
 }
 #endif // DGT_DEBUG
 
-static const char* txResultName(DGTTxResult r) {
-    switch (r) {
-        case DGT_TX_OK:           return "OK";
-        case DGT_TX_SILENT:       return "SILENT (address NACK)";
-        case DGT_TX_COLLISION:    return "COLLISION";
-        case DGT_TX_BUS_BUSY:     return "BUS_BUSY";
-        case DGT_TX_NO_ACK:       return "NO_ACK";
-        case DGT_TX_NEGATIVE_ACK: return "NEGATIVE_ACK";
-        case DGT_TX_HW_ERROR:     return "HW_ERROR";
-    }
-    return "?";
-}
 
 bool DGT3000::configure(bool resetTime) {
     if (!_initialized) {
@@ -573,9 +574,14 @@ bool DGT3000::recoverBus() {
 
 bool DGT3000::probe() {
     if (!_initialized || !_i2cMaster) return false;
-    if (!waitForBusFree()) return false;
-    _i2cMaster->beginTransmission(DGT3000_I2C_ADDRESS);
-    return _i2cMaster->endTransmission() == 0;
+    // An empty address-only write is not reliably ACKed by an idle clock, which
+    // caused false "unplugged" detections. Ask for mode 25 instead: a clock that
+    // is still under our control answers it with a positive ACK.
+    DGTTxResult r = mode25();
+    if (r != DGT_TX_OK) {
+        DGT_LOG_INFO_F("DGT3000: probe -> %s (ack 0x%02X)", txResultName(r), _lastAckStatus);
+    }
+    return r == DGT_TX_OK;
 }
 
 DGTTxResult DGT3000::transmit(const uint8_t* cmd, int length, uint8_t ackListenAddress,

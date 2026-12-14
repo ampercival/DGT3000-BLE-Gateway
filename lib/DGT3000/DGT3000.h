@@ -24,14 +24,9 @@
 #include <Wire.h>
 #include <atomic>
 
-// Route the driver's log_i/log_d through the gateway logger. The logger only
-// redefines log_x in files that include logging.hpp; without this the driver's
-// messages went to the ESP-IDF logger, which is compiled out, and were lost.
-#if defined(__has_include)
-#  if __has_include(<logging.hpp>)
-#    include <logging.hpp>
-#  endif
-#endif
+// Log through the gateway logger. A plain #include is needed so PlatformIO's
+// dependency finder adds the logger to this library's include path.
+#include <logging.hpp>
 
 // DGT3000 I2C Configuration
 #define DGT3000_I2C_ADDRESS     0x08    ///< Main I2C address of the DGT3000 clock.
@@ -132,14 +127,14 @@ enum DGTRunMode {
 
 // Debug logging configuration
 #ifdef DGT_DEBUG
-    #define DGT_LOG(msg) log_i(msg)
-    #define DGT_LOG_F(fmt, ...) log_i(fmt, ##__VA_ARGS__)
-    #define DGT_LOG_INFO(msg) log_i(msg)
-    #define DGT_LOG_INFO_F(fmt, ...) log_i(fmt, ##__VA_ARGS__)
-    #define DGT_LOG_DEBUG(msg) log_d(msg)
-    #define DGT_LOG_DEBUG_F(fmt, ...) log_d(fmt, ##__VA_ARGS__)
-    #define DGT_LOG_DEBUG_LN(msg) log_d(msg)
-    #define DGT_LOG_DEBUG_LN_F(fmt, ...) log_d(fmt, ##__VA_ARGS__)
+    #define DGT_LOG(msg) esp32m::Logging::system().logf(esp32m::LogLevel::Info, "%s", msg)
+    #define DGT_LOG_F(fmt, ...) esp32m::Logging::system().logf(esp32m::LogLevel::Info, fmt, ##__VA_ARGS__)
+    #define DGT_LOG_INFO(msg) esp32m::Logging::system().logf(esp32m::LogLevel::Info, "%s", msg)
+    #define DGT_LOG_INFO_F(fmt, ...) esp32m::Logging::system().logf(esp32m::LogLevel::Info, fmt, ##__VA_ARGS__)
+    #define DGT_LOG_DEBUG(msg) esp32m::Logging::system().logf(esp32m::LogLevel::Debug, "%s", msg)
+    #define DGT_LOG_DEBUG_F(fmt, ...) esp32m::Logging::system().logf(esp32m::LogLevel::Debug, fmt, ##__VA_ARGS__)
+    #define DGT_LOG_DEBUG_LN(msg) esp32m::Logging::system().logf(esp32m::LogLevel::Debug, "%s", msg)
+    #define DGT_LOG_DEBUG_LN_F(fmt, ...) esp32m::Logging::system().logf(esp32m::LogLevel::Debug, fmt, ##__VA_ARGS__)
 #else
     #define DGT_LOG(msg)
     #define DGT_LOG_F(fmt, ...)
