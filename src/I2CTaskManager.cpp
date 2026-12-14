@@ -31,6 +31,8 @@ I2CTaskManager::I2CTaskManager(QueueManager* queueMgr, SystemStatus* status)
       _dgtConnectionState(ConnectionState::DISCONNECTED),
       _dgtConfigured(false),
       _bleConnected(false),
+      _blePendingConnect(false),
+      _blePendingDisconnect(false),
       _lastUpdateTime(0),
       _lastRecoveryAttempt(0),
       _recoveryAttempts(0),
@@ -248,19 +250,32 @@ bool I2CTaskManager::isDGT3000Configured() const {
 // CONNECTION STATE MANAGEMENT
 // =============================================================================
 
+// These two run on the BLE stack's task. They must not touch the DGT3000 driver:
+// before, they wrote to the clock or tore down its I2C drivers while the I2C task
+// could be in the middle of a transmission. They only post the change.
 void I2CTaskManager::onBLEConnected() {
-    logI("BLE connected.");
     _bleConnected = true;
-    
-    if (isDGT3000Connected() && _dgt3000) {
-        _dgt3000->displayText(" Connected ", 1);
-    }
+    _blePendingConnect = true;
 }
 
 void I2CTaskManager::onBLEDisconnected() {
-    logI("BLE disconnected, cleaning up DGT3000 and rebooting...");
     _bleConnected = false;
-    cleanupDGT3000();
+    _blePendingDisconnect = true;
+}
+
+void I2CTaskManager::processBLEStateChanges() {
+    // Disconnect first, so a quick drop-and-reconnect ends in the connected state.
+    if (_blePendingDisconnect.exchange(false)) {
+        logI("BLE disconnected. Clock left running; waiting for a client to reconnect.");
+        // Commands the old client queued but we haven't run yet are dropped.
+        if (_queueManager) _queueManager->flushRawCommandQueue();
+    }
+    if (_blePendingConnect.exchange(false)) {
+        logI("BLE connected.");
+        if (isDGT3000Connected() && _dgt3000) {
+            _dgt3000->displayText(" Connected ", 1);
+        }
+    }
 }
 
 // =============================================================================
@@ -285,6 +300,7 @@ void I2CTaskManager::runTask() {
         esp_task_wdt_reset();
         
         // Main task loop operations
+        processBLEStateChanges();
         processCommand();
         if (isDGT3000Connected()) {
             // If DGT is connected, handle events and monitor the connection.
@@ -558,7 +574,7 @@ bool I2CTaskManager::executeGetStatus(const char* id) {
     auto& result = _responseResultDoc;
     result["dgtConnected"] = isDGT3000Connected();
     result["dgtConfigured"] = isDGT3000Configured();
-    result["bleConnected"] = _bleConnected;
+    result["bleConnected"] = _bleConnected.load();
     result["lastUpdateTime"] = _lastUpdateTime;
     result["recoveryAttempts"] = _recoveryAttempts;
     
@@ -871,7 +887,7 @@ void I2CTaskManager::printStatus() {
     logI("--- I2C Task Status ---");
     logI("Task State: %s", getI2CTaskStateString(_taskState));
     logI("DGT Connected: %s, Configured: %s", isDGT3000Connected() ? "YES" : "NO", isDGT3000Configured() ? "YES" : "NO");
-    logI("BLE Connected: %s", _bleConnected ? "YES" : "NO");
+    logI("BLE Connected: %s", _bleConnected.load() ? "YES" : "NO");
     logI("Recovery Attempts: %d", _recoveryAttempts);
 }
 

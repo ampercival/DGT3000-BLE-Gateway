@@ -19,6 +19,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/semphr.h>
+#include <atomic>
 #include "BLEGatewayTypes.h"
 #include "QueueManager.h"
 #include "DGT3000.h"
@@ -108,12 +109,14 @@ public:
     bool isDGT3000Configured() const;
     
     /**
-     * @brief Callback for when a BLE client connects. Triggers DGT3000 initialization.
+     * @brief Called from the BLE stack when a client connects. Only records the
+     * change; the I2C task does any clock I/O, so the wired connection has one owner.
      */
     void onBLEConnected();
     
     /**
-     * @brief Callback for when a BLE client disconnects. Triggers DGT3000 cleanup.
+     * @brief Called from the BLE stack when a client disconnects. Only records the
+     * change; the clock is left running so a dropped phone can reconnect mid-game.
      */
     void onBLEDisconnected();
     
@@ -168,7 +171,9 @@ private:
     I2CTaskState _taskState; ///< Current state of the I2C task.
     ConnectionState _dgtConnectionState; ///< Connection state of the DGT3000.
     bool _dgtConfigured; ///< Flag indicating if the DGT3000 is configured.
-    bool _bleConnected; ///< Flag indicating if a BLE client is connected.
+    std::atomic<bool> _bleConnected; ///< Flag indicating if a BLE client is connected (written by the BLE task).
+    std::atomic<bool> _blePendingConnect; ///< Set by the BLE task, handled by the I2C task.
+    std::atomic<bool> _blePendingDisconnect; ///< Set by the BLE task, handled by the I2C task.
     
     // Timing and Recovery
     uint32_t _lastUpdateTime; ///< Timestamp of the last task loop.
@@ -216,6 +221,7 @@ private:
     void handleEvents();
     void monitorConnection();
     void checkClockLiveness();
+    void processBLEStateChanges();
     
     // Command Processing
     bool executeCommand(const char* id, const char* commandName, const JsonObjectConst& params);

@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6f2] - 2026-12-13 (fork)
+
+### Changed: Bluetooth disconnect no longer ends the game
+- A Bluetooth disconnect no longer powers off the clock or reboots the gateway. The clock stays under central control with its times, and the client can reconnect. Commands queued by the old client are dropped, and stale events and responses are flushed when a new client connects.
+
+### Fixed
+- **Bluetooth callbacks used the clock connection from the wrong task**: connect/disconnect callbacks wrote to the clock and tore down its I2C drivers while the I2C task could be using them. They now only flag the change, and the I2C task does all clock I/O.
+
 ## [0.6f1] - 2026-12-13 (fork)
 
 ### Fixed: connecting to the clock through the jack
