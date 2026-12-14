@@ -359,6 +359,10 @@ void DGT3000::printBufferStatus() {
 
 
 bool DGT3000::configure(bool resetTime) {
+    return configureImpl(resetTime, true);
+}
+
+bool DGT3000::configureImpl(bool resetTime, bool allowPowerCycle) {
     if (!_initialized) {
         DGT_LOG_INFO("DGT3000: CONFIGURE - Not initialized, aborting.");
         _lastError = DGT_ERROR_NOT_CONFIGURED;
@@ -455,6 +459,7 @@ bool DGT3000::configure(bool resetTime) {
                     return fail(DGT_ERROR_I2C_INIT, "I2C peripheral failed during wake-up");
                 }
                 if (w == DGT_TX_OK) {
+                    gotHello = true;
                     delay(DGT3000_COMMAND_DELAY_MS);
                 }
                 break;
@@ -480,6 +485,21 @@ bool DGT3000::configure(bool resetTime) {
         }
     }
     delay(5);
+
+    // Seen on hardware: a clock that was already on when the jack went in ignores
+    // the wake-up (no hello) yet accepts Set CC / mode 25, and ends up half in
+    // central control (arrows icon but no PC icon, display commands ignored, often
+    // stops answering a few seconds later). A clock that starts off always sends
+    // the hello and always works. So if we got control without a hello, switch the
+    // clock off and take it again from the off state.
+    if (!gotHello && allowPowerCycle) {
+        DGT_LOG_INFO("DGT3000: took control without a hello, power-cycling the clock to start clean.");
+        powerOff();
+        delay(DGT3000_POWER_CYCLE_DELAY_MS);
+        _recoveryInProgress = false;
+        // The clock's times are gone after the power-off: always initialise them.
+        return configureImpl(true, false);
+    }
 
     // Initialize the clock time to 00:00:00 on a fresh connection. On a reconnect
     // (resetTime == false) the clock keeps whatever it was showing.

@@ -59,6 +59,7 @@
 #define DGT3000_CONFIG_MAX_SETCC        3   ///< Set Central Control attempts allowed during one configure() call.
 #define DGT3000_CONFIG_MAX_BUS_RESETS   1   ///< Bus recoveries allowed during one configure() call.
 #define DGT3000_CONFIG_MAX_COLLISIONS   5   ///< Collided/garbled sends tolerated during one configure() call.
+#define DGT3000_POWER_CYCLE_DELAY_MS    500  ///< Wait after power-off before waking the clock again.
 #define DGT3000_ACK_POSITIVE            0x08 ///< Status byte of a positive ACK.
 
 // Detailed result of a single low-level transmission (see transmit()).
@@ -492,6 +493,7 @@ private:
     DGTTxResult mode25();
     DGTTxResult setCentralControlChecked();
     DGTTxResult wake();
+    bool configureImpl(bool resetTime, bool allowPowerCycle);
 
     // Internal helper methods
     void resetRxData();
