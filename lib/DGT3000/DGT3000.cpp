@@ -394,8 +394,10 @@ bool DGT3000::configure(bool resetTime) {
     // on. Seen on hardware: a clock that was on when the jack went in answers
     // mode 25 / Set CC without it, then stops answering a moment later. With the
     // hello first (as happens naturally when the clock starts off) it stays.
+    bool gotHello = false;
     {
         DGTTxResult w = wake();
+        gotHello = (w == DGT_TX_OK);
         DGT_LOG_INFO_F("DGT3000: configure: initial wake -> %s", txResultName(w));
         if (w == DGT_TX_HW_ERROR) {
             return fail(DGT_ERROR_I2C_INIT, "I2C peripheral failed during wake-up");
@@ -432,6 +434,13 @@ bool DGT3000::configure(bool resetTime) {
             }
 
             case DGT_TX_SILENT: {
+                // Nothing answered the initial wake-up nor mode 25: almost certainly
+                // nothing is plugged in. Give up now instead of sending more wake-ups:
+                // keeping the bus quiet while unplugged makes it less likely that the
+                // jack goes in mid-message, which can leave the clock stuck.
+                if (!gotHello && wakes == 0 && setCCs == 0) {
+                    return fail(DGT_ERROR_CLOCK_OFF, "nothing answering (jack unplugged?)");
+                }
                 if (++wakes > DGT3000_CONFIG_MAX_WAKES) {
                     return fail(DGT_ERROR_CLOCK_OFF, "no answer to wake-up (clock unplugged?)");
                 }

@@ -190,7 +190,9 @@ bool I2CTaskManager::initializeDGT3000() {
         logE("Failed to configure DGT3000");
         // If the clock keeps failing, the ESP's own I2C peripherals may be wedged
         // (e.g. after a bus timeout while the jack was being inserted): rebuild them.
-        if (++_configFailures % DGT_REINIT_AFTER_FAILURES == 0) {
+        // "Nothing answering" just means unplugged: don't reset (and pulse) the bus for that.
+        if (_dgt3000->getLastError() != DGT_ERROR_CLOCK_OFF &&
+            ++_configFailures % DGT_REINIT_AFTER_FAILURES == 0) {
             logW("%u failed attempts in a row, resetting the I2C hardware", (unsigned)_configFailures);
             _dgt3000->forceReinit();
         }
