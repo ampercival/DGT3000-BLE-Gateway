@@ -821,7 +821,12 @@ bool I2CTaskManager::performRecovery() {
         _dgtConnectionState = ConnectionState::CONNECTED;
         _dgtConfigured = true;
         _recoveryAttempts = 0;
+        _probeFailures = 0;
+        _lastProbeTime = millis();
         generateConnectionStatusEvent(true, true);
+        if (!_bleConnected) {
+            _dgt3000->displayText(" BT   WA|T");
+        }
         return true;
     }
     

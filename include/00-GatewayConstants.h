@@ -95,7 +95,7 @@ constexpr const char* BLE_PROTOCOL_VERSION = "1.1";
 /**
  * @brief Current version of the DGT3000 BLE Gateway application.
  */
-constexpr const char* GATEWAY_APP_VERSION = "0.6f1f";
+constexpr const char* GATEWAY_APP_VERSION = "0.6f1g";
 
 // =============================================================================
 // BLE SERVICE AND CHARACTERISTIC UUIDS

@@ -389,6 +389,21 @@ bool DGT3000::configure(bool resetTime) {
     DGT_LOG_INFO_F("DGT3000: configure: start (SDA=%d SCL=%d)",
                    gpio_get_level((gpio_num_t)_masterSDA), gpio_get_level((gpio_num_t)_masterSCL));
     int wakes = 0, setCCs = 0, busResets = 0, collisions = 0;
+
+    // Always start with the wake-up/hello handshake, even if the clock is already
+    // on. Seen on hardware: a clock that was on when the jack went in answers
+    // mode 25 / Set CC without it, then stops answering a moment later. With the
+    // hello first (as happens naturally when the clock starts off) it stays.
+    {
+        DGTTxResult w = wake();
+        DGT_LOG_INFO_F("DGT3000: configure: initial wake -> %s", txResultName(w));
+        if (w == DGT_TX_HW_ERROR) {
+            return fail(DGT_ERROR_I2C_INIT, "I2C peripheral failed during wake-up");
+        }
+        if (w == DGT_TX_OK) {
+            delay(DGT3000_COMMAND_DELAY_MS);
+        }
+    }
     bool done = false;
     while (!done) {
         DGTTxResult r = mode25();
