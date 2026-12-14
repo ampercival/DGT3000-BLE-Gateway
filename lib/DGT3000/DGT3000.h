@@ -210,6 +210,8 @@ public:
      * @return true if both lines are high afterwards.
      */
     bool recoverBus();
+    /// Clock a bus reset and drop both I2C peripherals so the next begin() rebuilds them.
+    void forceReinit();
 
     /**
      * @brief Whether begin() has completed successfully.
@@ -451,6 +453,8 @@ private:
     uint8_t _lastAckStatus;         ///< Status byte of the ACK consumed by the last successful waitForAck().
     volatile bool _newPingResponseReceived;
     volatile uint32_t _lastRxMillis;
+    volatile uint32_t _rxCount;      ///< Receive callbacks since configure() started (diagnostics).
+    volatile uint32_t _rxValidCount; ///< Of those, well-formed messages for us.
 
     // Data event tracking
     volatile bool _newTimeAvailable;

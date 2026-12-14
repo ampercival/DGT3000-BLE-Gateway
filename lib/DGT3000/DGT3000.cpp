@@ -78,6 +78,8 @@ DGT3000::DGT3000() {
     _lastAckStatus = 0x00;
     _newPingResponseReceived = false;
     _lastRxMillis = 0;
+    _rxCount = 0;
+    _rxValidCount = 0;
     _newTimeAvailable = false;
     
     resetRxData();
@@ -167,6 +169,13 @@ void DGT3000::markHardwareFailed(const char* why) {
     _configured = false;
     _currentListenAddress = 0xFF;
     _lastError = DGT_ERROR_I2C_INIT;
+}
+
+void DGT3000::forceReinit() {
+    if (!_initialized) return;
+    DGT_LOG_INFO("DGT3000: Forcing a full I2C re-init.");
+    recoverBus();
+    markHardwareFailed("forced re-init after repeated configure failures");
 }
 
 void DGT3000::end() {
@@ -360,7 +369,8 @@ bool DGT3000::configure(bool resetTime) {
     _connected = false;
 
     auto fail = [this](int error, const char* why) {
-        DGT_LOG_INFO_F("DGT3000: CONFIGURE failed: %s", why);
+        DGT_LOG_INFO_F("DGT3000: CONFIGURE failed: %s (heard %u messages, %u valid)",
+                       why, (unsigned)_rxCount, (unsigned)_rxValidCount);
         setSlaveListenAddress(DGT3000_ESP_ADDR_00);
         _lastError = error;
         _recoveryInProgress = false;
@@ -374,6 +384,8 @@ bool DGT3000::configure(bool resetTime) {
     //  - address NACK      -> clock is off: send the wake-up ping, retry
     //  - bus stuck low     -> plug half inserted / peripheral wedged: recover the bus, retry
     //  - other send error  -> collision with the clock's own traffic: retry
+    _rxCount = 0;
+    _rxValidCount = 0;
     DGT_LOG_INFO_F("DGT3000: configure: start (SDA=%d SCL=%d)",
                    gpio_get_level((gpio_num_t)_masterSDA), gpio_get_level((gpio_num_t)_masterSCL));
     int wakes = 0, setCCs = 0, busResets = 0, collisions = 0;
@@ -537,8 +549,9 @@ bool DGT3000::recoverBus() {
     digitalWrite(_masterSCL, HIGH);
     delayMicroseconds(10);
 
-    // Clock out whatever a slave is still trying to send (up to 9 bits).
-    for (int i = 0; i < 9 && digitalRead(_masterSDA) == LOW; i++) {
+    // Clock 9 pulses even if SDA looks free: a slave left mid-byte by a glitch
+    // (e.g. while the jack was going in) may be waiting for clocks, not driving SDA.
+    for (int i = 0; i < 9; i++) {
         digitalWrite(_masterSCL, LOW);
         delayMicroseconds(5);
         digitalWrite(_masterSCL, HIGH);
@@ -919,6 +932,7 @@ bool DGT3000::sendDGTCommand(const char* name, uint8_t* cmd, int length,
 
     int maxAttempts = withRetry ? 3 : 1;
     bool busRecovered = false;
+    int silentRetries = 0;
 
     for (int attempt = 1; attempt <= maxAttempts; attempt++) {
         DGT_LOG_DEBUG_F("-> 10 ");
@@ -934,6 +948,14 @@ bool DGT3000::sendDGTCommand(const char* name, uint8_t* cmd, int length,
         if (r == DGT_TX_HW_ERROR) {
             // Retrying is pointless until begin() rebuilds the peripherals.
             break;
+        }
+        // The clock briefly NACKs its address while busy (seen right after it
+        // switches mode), so retry an address NACK to 0x08 a few times quickly.
+        if (r == DGT_TX_SILENT && targetAddress == DGT3000_I2C_ADDRESS && silentRetries < 3) {
+            silentRetries++;
+            attempt--;
+            delay(10);
+            continue;
         }
         if (!withRetry && r != DGT_TX_NO_ACK) {
             // For non-retry sends (like wakeup ping / power off), a send failure is not critical.
@@ -1006,7 +1028,9 @@ void DGT3000::onSlaveReceive(int bytesReceived) {
     printHex(rxBuffer, idx);
 
     // A valid message from the clock should be at least 3 bytes and addressed to the ESP.
+    _rxCount++;
     if (idx >= 3 && rxBuffer[0] == DGT3000_ESP_ADDR_10) {
+        _rxValidCount++;
         _lastRxMillis = millis();
         const uint8_t message_type = rxBuffer[2];
         

@@ -201,6 +201,7 @@ private:
     bool _dgtEverConfigured; ///< True once the clock has been configured at least once since boot.
     uint32_t _lastProbeTime; ///< Timestamp of the last liveness probe.
     uint8_t _probeFailures; ///< Consecutive failed liveness probes.
+    uint16_t _configFailures; ///< Consecutive failed connection attempts.
     int _lastDGTUpdateResult; ///< Stores the result of the last DGT3000 operation.
 
     // Reusable JSON documents to reduce stack allocation

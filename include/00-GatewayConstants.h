@@ -95,7 +95,7 @@ constexpr const char* BLE_PROTOCOL_VERSION = "1.1";
 /**
  * @brief Current version of the DGT3000 BLE Gateway application.
  */
-constexpr const char* GATEWAY_APP_VERSION = "0.6f1e";
+constexpr const char* GATEWAY_APP_VERSION = "0.6f1f";
 
 // =============================================================================
 // BLE SERVICE AND CHARACTERISTIC UUIDS
@@ -239,5 +239,6 @@ constexpr uint32_t DGT_PROBE_INTERVAL_MS = 2000;
  * @brief Consecutive failed probes before the clock is treated as disconnected.
  */
 constexpr uint8_t DGT_PROBE_MAX_FAILURES = 2;
+constexpr uint16_t DGT_REINIT_AFTER_FAILURES = 3; ///< Rebuild the I2C peripherals after this many failed connects in a row.
 
 #endif // BLE_GATEWAY_CONSTANTS_H

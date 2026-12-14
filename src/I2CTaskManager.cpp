@@ -39,7 +39,8 @@ I2CTaskManager::I2CTaskManager(QueueManager* queueMgr, SystemStatus* status)
       _initializingDGT(false),
       _dgtEverConfigured(false),
       _lastProbeTime(0),
-      _probeFailures(0)
+      _probeFailures(0),
+      _configFailures(0)
 {
     // Initialize all state and monitoring structures.
     _stats = I2CTaskStats();
@@ -187,9 +188,16 @@ bool I2CTaskManager::initializeDGT3000() {
     // Step 2: Perform the configuration handshake.
     if (!configureDGT3000()) {
         logE("Failed to configure DGT3000");
+        // If the clock keeps failing, the ESP's own I2C peripherals may be wedged
+        // (e.g. after a bus timeout while the jack was being inserted): rebuild them.
+        if (++_configFailures % DGT_REINIT_AFTER_FAILURES == 0) {
+            logW("%u failed attempts in a row, resetting the I2C hardware", (unsigned)_configFailures);
+            _dgt3000->forceReinit();
+        }
         _initializingDGT = false;
         return false;
     }
+    _configFailures = 0;
     
     _dgtConnectionState = ConnectionState::CONNECTED;
     _dgtConfigured = true;
