@@ -106,6 +106,12 @@ public:
      * @return true if configured, false otherwise.
      */
     bool isDGT3000Configured() const;
+
+    /**
+     * @brief True while the clock is jammed: it accepts bytes but never answers.
+     * Switching the clock off for ~5 s (jack left in) clears it.
+     */
+    bool isClockStuck() const { return _stuckFailures >= DGT_STUCK_SIGNAL_AFTER; }
     
     /**
      * @brief Callback for when a BLE client connects. Triggers DGT3000 initialization.
@@ -203,7 +209,7 @@ private:
     uint8_t _probeFailures; ///< Consecutive failed liveness probes.
     uint16_t _configFailures; ///< Consecutive failed connection attempts.
     void handleStuckClock();
-    uint16_t _stuckFailures; ///< Consecutive attempts where the clock ACKed bytes but sent nothing back.
+    volatile uint16_t _stuckFailures; ///< Consecutive attempts where the clock ACKed bytes but sent nothing back.
     int _lastDGTUpdateResult; ///< Stores the result of the last DGT3000 operation.
 
     // Reusable JSON documents to reduce stack allocation

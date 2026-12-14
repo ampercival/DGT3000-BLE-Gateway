@@ -216,6 +216,8 @@ void processSystemTasks() {
             if (g_bleService && g_bleService->isConnected()) {
                 newState = LED_STATE_CLIENT_CONNECTED;
             }
+        } else if (g_i2cTaskManager && g_i2cTaskManager->isClockStuck()) {
+            newState = LED_STATE_DGT_STUCK;
         }
         
         g_ledManager->setState(newState);

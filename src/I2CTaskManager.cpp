@@ -247,14 +247,11 @@ void I2CTaskManager::handleStuckClock() {
         // Tells an ESP-side receive problem (self-test fails) from a stuck clock (self-test passes).
         _dgt3000->selfTest();
     }
-    if (_stuckFailures == 2) {
-        // Diagnostic: if this text shows up, the clock still processes commands
-        // and only its replies are stuck.
-        logW("Clock accepts bytes but never replies: sending test text 'rEPLUG'");
-        _dgt3000->displayText("  rEPLUG");
-    } else if (_stuckFailures == 4) {
-        logW("Clock still stuck: sending power-off so the next wake-up restarts it");
-        _dgt3000->powerOff();
+    // Hardware tests showed nothing we send gets the clock out of this state
+    // (display text and power-off are ignored), so tell the user instead: the
+    // LED blinks red until the clock answers again or the jack is pulled.
+    if (_stuckFailures == DGT_STUCK_SIGNAL_AFTER) {
+        logW("Clock is jammed: switch it off, wait 5 seconds, switch it back on (jack stays in). LED blinks red until then");
     }
 }
 

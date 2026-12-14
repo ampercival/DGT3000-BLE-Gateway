@@ -495,6 +495,11 @@ bool DGT3000::configureImpl(bool resetTime, bool allowPowerCycle) {
                     return fail(DGT_ERROR_TIMEOUT, "I2C lines stuck low (check the jack is fully inserted)");
                 }
                 recoverBus();
+                // A busy bus here almost always means the jack is going in right now.
+                // Every jammed clock seen on hardware started this way, so stay off
+                // the lines until the contacts have settled before trying again.
+                DGT_LOG_INFO("DGT3000: waiting for the jack to settle.");
+                delay(DGT3000_INSERTION_SETTLE_MS);
                 break;
 
             case DGT_TX_COLLISION:
