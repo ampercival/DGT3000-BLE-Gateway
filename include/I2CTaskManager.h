@@ -202,6 +202,8 @@ private:
     uint32_t _lastProbeTime; ///< Timestamp of the last liveness probe.
     uint8_t _probeFailures; ///< Consecutive failed liveness probes.
     uint16_t _configFailures; ///< Consecutive failed connection attempts.
+    void handleStuckClock();
+    uint16_t _stuckFailures; ///< Consecutive attempts where the clock ACKed bytes but sent nothing back.
     int _lastDGTUpdateResult; ///< Stores the result of the last DGT3000 operation.
 
     // Reusable JSON documents to reduce stack allocation

@@ -40,7 +40,8 @@ I2CTaskManager::I2CTaskManager(QueueManager* queueMgr, SystemStatus* status)
       _dgtEverConfigured(false),
       _lastProbeTime(0),
       _probeFailures(0),
-      _configFailures(0)
+      _configFailures(0),
+      _stuckFailures(0)
 {
     // Initialize all state and monitoring structures.
     _stats = I2CTaskStats();
@@ -188,6 +189,7 @@ bool I2CTaskManager::initializeDGT3000() {
     // Step 2: Perform the configuration handshake.
     if (!configureDGT3000()) {
         logE("Failed to configure DGT3000");
+        handleStuckClock();
         // If the clock keeps failing, the ESP's own I2C peripherals may be wedged
         // (e.g. after a bus timeout while the jack was being inserted): rebuild them.
         // "Nothing answering" just means unplugged: don't reset (and pulse) the bus for that.
@@ -200,6 +202,7 @@ bool I2CTaskManager::initializeDGT3000() {
         return false;
     }
     _configFailures = 0;
+    _stuckFailures = 0;
     
     _dgtConnectionState = ConnectionState::CONNECTED;
     _dgtConfigured = true;
@@ -222,6 +225,27 @@ bool I2CTaskManager::initializeDGT3000() {
     
     _initializingDGT = false;
     return true;
+}
+
+void I2CTaskManager::handleStuckClock() {
+    // Signature seen after the jack goes in mid-message: the clock ACKs every
+    // byte at I2C level but never answers (no ACK message, no hello). Only act
+    // when nothing at all was heard, so a clock refusing control because its
+    // timers are running (it does answer, negatively) is never switched off.
+    if (_dgt3000->getLastError() != DGT_ERROR_NO_ACK || _dgt3000->messagesHeardSinceConfigure() != 0) {
+        _stuckFailures = 0;
+        return;
+    }
+    _stuckFailures++;
+    if (_stuckFailures == 2) {
+        // Diagnostic: if this text shows up, the clock still processes commands
+        // and only its replies are stuck.
+        logW("Clock accepts bytes but never replies: sending test text 'rEPLUG'");
+        _dgt3000->displayText("  rEPLUG");
+    } else if (_stuckFailures == 4) {
+        logW("Clock still stuck: sending power-off so the next wake-up restarts it");
+        _dgt3000->powerOff();
+    }
 }
 
 void I2CTaskManager::cleanupDGT3000() {
