@@ -213,6 +213,8 @@ public:
     bool recoverBus();
     /// Clock a bus reset and drop both I2C peripherals so the next begin() rebuilds them.
     void forceReinit();
+    /// Diagnostic: the ESP master writes to its own slave. True if the slave received it.
+    bool selfTest();
     /// Messages heard from the clock since the last configure() started.
     uint32_t messagesHeardSinceConfigure() { return _rxCount; }
 

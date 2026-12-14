@@ -176,6 +176,28 @@ void DGT3000::markHardwareFailed(const char* why) {
     _lastError = DGT_ERROR_I2C_INIT;
 }
 
+bool DGT3000::selfTest() {
+    if (!_initialized || !_i2cMaster) return false;
+    if (!setSlaveListenAddress(DGT3000_ESP_ADDR_10)) {
+        DGT_LOG_INFO("DGT3000: self-test: slave would not start on 0x10.");
+        return false;
+    }
+    uint32_t before = _rxCount;
+    bool busFree = waitForBusFree();
+    // First byte is not 0x10, so onSlaveReceive only counts it and ignores it.
+    uint8_t msg[3] = {0x7E, 0x00, 0x00};
+    _i2cMaster->beginTransmission(DGT3000_ESP_ADDR_10);
+    _i2cMaster->write(msg, sizeof(msg));
+    uint8_t r = _i2cMaster->endTransmission();
+    uint32_t start = millis();
+    while (_rxCount == before && millis() - start < 50) delay(1);
+    bool heard = _rxCount != before;
+    setSlaveListenAddress(DGT3000_ESP_ADDR_00);
+    DGT_LOG_INFO_F("DGT3000: self-test (ESP master -> own slave 0x10): bus free=%d, endTransmission=%d, slave received=%s",
+                   busFree, r, heard ? "YES" : "NO");
+    return r == 0 && heard;
+}
+
 void DGT3000::forceReinit() {
     if (!_initialized) return;
     DGT_LOG_INFO("DGT3000: Forcing a full I2C re-init.");

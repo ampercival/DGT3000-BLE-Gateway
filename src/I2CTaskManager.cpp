@@ -184,6 +184,12 @@ bool I2CTaskManager::initializeDGT3000() {
             return false;
         }
         delay(100); // Small delay for stability after hardware init.
+        static bool baselineSelfTestDone = false;
+        if (!baselineSelfTestDone) {
+            // Baseline for the stuck-clock diagnostic: shows the self-test works on this wiring.
+            baselineSelfTestDone = true;
+            _dgt3000->selfTest();
+        }
     }
 
     // Step 2: Perform the configuration handshake.
@@ -237,6 +243,10 @@ void I2CTaskManager::handleStuckClock() {
         return;
     }
     _stuckFailures++;
+    if (_stuckFailures == 1 || _stuckFailures % 5 == 0) {
+        // Tells an ESP-side receive problem (self-test fails) from a stuck clock (self-test passes).
+        _dgt3000->selfTest();
+    }
     if (_stuckFailures == 2) {
         // Diagnostic: if this text shows up, the clock still processes commands
         // and only its replies are stuck.
