@@ -22,6 +22,7 @@
 #define DGT_DEBUG
 #include <Arduino.h>
 #include <Wire.h>
+#include <atomic>
 
 // DGT3000 I2C Configuration
 #define DGT3000_I2C_ADDRESS     0x08    ///< Main I2C address of the DGT3000 clock.
@@ -63,7 +64,8 @@ enum DGTTxResult {
     DGT_TX_COLLISION,        ///< Transmission failed for another reason (arbitration lost, data NACK...).
     DGT_TX_BUS_BUSY,         ///< Lines never went idle: plug half inserted or bus stuck low.
     DGT_TX_NO_ACK,           ///< Sent, but no ACK message came back in time.
-    DGT_TX_NEGATIVE_ACK      ///< Sent and ACKed, but the clock refused the command.
+    DGT_TX_NEGATIVE_ACK,     ///< Sent and ACKed, but the clock refused the command.
+    DGT_TX_HW_ERROR          ///< An ESP32 I2C peripheral failed to (re)start; begin() must be called again.
 };
 
 // Error codes
@@ -438,9 +440,11 @@ private:
     TwoWire* _i2cSlave;
 
     // ACK tracking
-    volatile uint8_t _receivedAckCmd;
-    volatile bool _newAckReceived;
-    volatile uint8_t _receivedAckStatus;
+    // Last ACK from the clock, published by the receive callback as one value so the
+    // waiting task never sees a command from one reply and a status from another:
+    // bit 16 = valid, bits 15..8 = command, bits 7..0 = status. 0 = no ACK.
+    std::atomic<uint32_t> _ackWord;
+    uint8_t _lastAckStatus;         ///< Status byte of the ACK consumed by the last successful waitForAck().
     volatile bool _newPingResponseReceived;
     volatile uint32_t _lastRxMillis;
 
@@ -458,7 +462,8 @@ private:
     } _rxData;
 
     // Slave I2C management
-    void setSlaveListenAddress(uint8_t address);
+    bool setSlaveListenAddress(uint8_t address);
+    void markHardwareFailed(const char* why);
 
     // I2C message processing
     void onSlaveReceive(int bytesReceived);

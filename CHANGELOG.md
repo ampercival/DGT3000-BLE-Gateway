@@ -10,6 +10,8 @@ All notable changes to this project will be documented in this file.
 - **Stuck bus when the jack is inserted**: inserting a TS jack briefly shorts the lines. If the bus stays low, the gateway now clocks it free and restarts both I2C peripherals.
 - **Configuration ignored the clock's answer**: the ACK status byte is now checked. The handshake follows the DGTPi driver: mode 25 → (negative ACK) Set Central Control → retry, (no answer) wake-up → retry.
 - **Lost ACKs**: the reply flags were cleared after sending, so a fast ACK could be thrown away.
+- **Failed I2C restarts left the gateway stuck**: if the I2C listener or master fails to (re)start (in `begin()`, an address switch, or bus recovery), the driver now marks itself uninitialized. The next retry then rebuilds both peripherals instead of reusing a dead one.
+- **ACK command and status could be read from different replies**: the receive callback now publishes them together in one atomic value.
 - **Unplug not detected**: if the clock is silent for 3 s, the gateway probes its address. After 2 failed probes it reconnects, keeping the clock's time.
 
 ### Changed

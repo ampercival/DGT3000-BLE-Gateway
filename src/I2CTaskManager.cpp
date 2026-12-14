@@ -384,6 +384,17 @@ void I2CTaskManager::checkClockLiveness() {
     // Before, an unplugged clock was only noticed when a BLE command failed, so a
     // re-plugged clock was never put back under central control.
     if (!_dgt3000 || !isDGT3000Connected()) return;
+    if (!_dgt3000->isInitialized()) {
+        // An I2C peripheral failed to restart: drop the connection now so the
+        // main loop rebuilds both peripherals with begin().
+        logW("DGT3000 I2C peripherals need re-initialization, reconnecting...");
+        _probeFailures = 0;
+        _dgtConnectionState = ConnectionState::DISCONNECTED;
+        _dgtConfigured = false;
+        generateConnectionStatusEvent(false, false);
+        updateConnectionState();
+        return;
+    }
     if (_dgt3000->msSinceLastMessage() < DGT_LIVENESS_SILENCE_MS) {
         _probeFailures = 0;
         return;
@@ -763,7 +774,7 @@ void I2CTaskManager::handleDGT3000Error(int error) {
     }
     
     // If a communication error occurs, mark the clock as disconnected.
-    if (error == DGT_ERROR_I2C_COMM || error == DGT_ERROR_TIMEOUT || error == DGT_ERROR_NO_ACK || error == DGT_ERROR_CLOCK_OFF || error == DGT_ERROR_CRC || error == DGT_ERROR_NOT_CONFIGURED) {
+    if (error == DGT_ERROR_I2C_INIT || error == DGT_ERROR_I2C_COMM || error == DGT_ERROR_TIMEOUT || error == DGT_ERROR_NO_ACK || error == DGT_ERROR_CLOCK_OFF || error == DGT_ERROR_CRC || error == DGT_ERROR_NOT_CONFIGURED) {
         if (_dgtConnectionState == ConnectionState::CONNECTED) {
             logW("DGT3000 disconnected due to error.");
             _dgtConnectionState = ConnectionState::DISCONNECTED;
