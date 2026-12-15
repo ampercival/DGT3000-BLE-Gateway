@@ -47,7 +47,7 @@ To install the firmware from this repository instead (for example to try a versi
     You can also use the PlatformIO extension for Visual Studio Code instead of the command line.
 2.  **Get the code**:
     ```
-    git clone https://github.com/Tortue95/DGT3000-BLE-Gateway.git
+    git clone https://github.com/ampercival/DGT3000-BLE-Gateway.git
     cd DGT3000-BLE-Gateway
     ```
 3.  **Connect the ESP32-S3** to your computer with a USB cable that carries data (not a charge-only cable). It is safest to unplug the gateway from the clock while flashing.
